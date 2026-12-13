@@ -22,7 +22,7 @@ public:
 private:
     void timerCallback() override;
 
-    enum Kind { None, DriveBox, Slider, SizeBtn };
+    enum Kind { None, DriveBox, Slider, SizeBtn, OsLive, OsRender };
     struct Target
     {
         Kind kind = None; int index = -1;
@@ -40,6 +40,7 @@ private:
     juce::String formatValue (int slider) const;
     juce::Rectangle<float> trackRect (const SliderDef&) const;
     void openSizeMenu();
+    void openOsMenu (const char* id, juce::Rectangle<float> anchor);
     static float vuPos (float db);
 
     float uiScale() const { return (float) getWidth() / (float) W; }
@@ -54,7 +55,7 @@ private:
 
     TubeLiftProcessor& proc;
 
-    juce::Rectangle<float> pHeader, pDrive, pMeter, pFilters, pOut, driveBox, meterArea, levelBar, bSize;
+    juce::Rectangle<float> pHeader, pDrive, pMeter, pFilters, pOut, driveBox, meterArea, levelBar, bSize, bOsLive, bOsRender;
     std::vector<SliderDef> sliders;
 
     float needleDb = -30.0f, levelDisp = 0.0f;

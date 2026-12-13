@@ -9,7 +9,7 @@
 // record/playback amp (the "A" flavour). Not tape: no hysteresis, no wow, no head bump.
 //
 //   input -> LOW CUT -> TONE tilt -> input-transformer weight
-//         -> [4x oversampled]  drive -> triode 1 (biased, sagging) -> interstage (Miller roll-off)
+//         -> [Off/2x/4x/8x oversampled, ADAA tube curves]  drive -> triode 1 (biased, sagging) -> interstage (Miller roll-off)
 //                               -> triode 2 -> coupling cap / DC block -> level compensation
 //         -> output-transformer softening -> HIGH CUT
 namespace tl
@@ -75,6 +75,42 @@ namespace tl
     }
     inline float stage (float x, float bias) noexcept { return triode (x + bias) - triode (bias); }
 
+    // Antiderivative of triode(): log(cosh u) above zero, log(cosh(0.72u))/0.72^2 below.
+    // Overflow-safe form: log(cosh v) = |v| + log1p(exp(-2|v|)) - ln2.
+    inline double logCosh (double v) noexcept
+    {
+        const double a = std::abs (v);
+        return a + std::log1p (std::exp (-2.0 * a)) - 0.69314718055994530942;
+    }
+    inline double triodeAD (double u) noexcept
+    {
+        constexpr double k = 0.72;
+        return u >= 0.0 ? logCosh (u) : logCosh (k * u) / (k * k);
+    }
+
+    // First-order antiderivative anti-aliasing (ADAA) of one triode stage. Instead of sampling the
+    // curve at each point it averages the curve between neighbouring samples, which removes most of
+    // the aliasing the bend creates before the oversampling filter even gets involved.
+    struct AdaaStage
+    {
+        double xPrev = 0.0, adPrev = 0.0;
+        void reset() noexcept { xPrev = 0.0; adPrev = 0.0; }
+
+        inline float process (float xin, float bias) noexcept
+        {
+            const double u = (double) xin + bias;
+            const double ad = triodeAD (u);
+            const double dx = u - xPrev;
+            double y;
+            if (std::abs (dx) > 1.0e-5)
+                y = (ad - adPrev) / dx;
+            else
+                y = triode ((float) (0.5 * (u + xPrev)));   // nearly flat: midpoint value
+            xPrev = u; adPrev = ad;
+            return (float) (y - triode (bias));
+        }
+    };
+
     class Engine
     {
     public:
@@ -86,13 +122,33 @@ namespace tl
         {
             fs = sampleRate;
             nch = juce::jmax (1, numChannels);
-            os = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) nch, 2,
-                    juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
-            os->initProcessing ((size_t) maxBlock);
-            osFs = fs * 4.0;
-            gBuf.assign ((size_t) maxBlock * 4 + 8, 1.0f);
-            cBuf.assign ((size_t) maxBlock * 4 + 8, 1.0f);
+            for (int i = 0; i < 3; ++i)
+            {
+                oss[i] = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) nch, (size_t) (i + 1),
+                            juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+                oss[i]->initProcessing ((size_t) maxBlock);
+            }
+            gBuf.assign ((size_t) maxBlock * 8 + 8, 1.0f);
+            cBuf.assign ((size_t) maxBlock * 8 + 8, 1.0f);
             ch.assign ((size_t) nch, Ch {});
+            applyOversampling();
+        }
+
+        // 0 = Off, 1 = 2x, 2 = 4x, 3 = 8x. Cheap (no allocation): safe to call from the audio thread.
+        void setOversampling (int index)
+        {
+            index = juce::jlimit (0, 3, index);
+            if (index == osIndex) return;
+            osIndex = index;
+            if (! ch.empty()) applyOversampling();
+        }
+        int getOversampling() const { return osIndex; }
+
+    private:
+        void applyOversampling()
+        {
+            os = osIndex > 0 ? oss[osIndex - 1].get() : nullptr;
+            osFs = fs * (double) (1 << osIndex);
             envAtk = 1.0f - (float) std::exp (-1.0 / (0.002 * osFs));
             envRel = 1.0f - (float) std::exp (-1.0 / (0.090 * osFs));
             driveSm.reset (osFs, 0.05);
@@ -102,6 +158,7 @@ namespace tl
             reset();
         }
 
+    public:
         void reset()
         {
             for (auto& c : ch)
@@ -109,11 +166,13 @@ namespace tl
                 for (auto* b : { &c.lowcut, &c.tiltLo, &c.tiltHi, &c.weight, &c.inter, &c.dc, &c.soften, &c.highcut })
                     b->reset();
                 c.env = 0.0f;
+                c.t1.reset(); c.t2.reset();
             }
-            if (os) os->reset();
+            for (auto& o : oss) if (o) o->reset();
         }
 
         int latency() const { return os ? juce::roundToInt (os->getLatencyInSamples()) : 0; }
+        float latencyExact() const { return os ? os->getLatencyInSamples() : 0.0f; }
 
         static float driveToGain (float drive) // 0..10 -> -12..+16 dB into the first triode
         {
@@ -175,7 +234,7 @@ namespace tl
         {
             const int nc = juce::jmin ((int) block.getNumChannels(), nch);
             const int n = (int) block.getNumSamples();
-            if (n == 0 || os == nullptr) return;
+            if (n == 0 || ch.empty()) return;
 
             for (int c = 0; c < nc; ++c)
             {
@@ -191,7 +250,7 @@ namespace tl
             }
 
             auto sub = block.getSubsetChannelBlock (0, (size_t) nc);
-            auto up = os->processSamplesUp (sub);
+            auto up = os != nullptr ? os->processSamplesUp (sub) : sub;
             const int un = (int) up.getNumSamples();
             for (int i = 0; i < un; ++i) { gBuf[(size_t) i] = driveSm.getNextValue(); cBuf[(size_t) i] = compSm.getNextValue(); }
 
@@ -208,14 +267,14 @@ namespace tl
                     s.env += (ax > s.env ? envAtk : envRel) * (ax - s.env);
                     // supply sag: loud passages push the first triode's bias -> blooming, fatter even harmonics
                     const float bias = kBias1 + 0.10f * std::min (s.env, 2.5f);
-                    float y = stage (x, bias);
+                    float y = s.t1.process (x, bias);
                     y = s.inter.process (y);
-                    y = stage (y * kStage2, kBias2);
+                    y = s.t2.process (y * kStage2, kBias2);
                     y = s.dc.process (y);
                     d[i] = y * cBuf[(size_t) i];
                 }
             }
-            os->processSamplesDown (sub);
+            if (os != nullptr) os->processSamplesDown (sub);
 
             for (int c = 0; c < nc; ++c)
             {
@@ -237,11 +296,14 @@ namespace tl
         {
             Biquad lowcut, tiltLo, tiltHi, weight, inter, dc, soften, highcut;
             float env = 0.0f;
+            AdaaStage t1, t2;
         };
 
         double fs = 44100.0, osFs = 176400.0;
         int nch = 2;
-        std::unique_ptr<juce::dsp::Oversampling<float>> os;
+        std::unique_ptr<juce::dsp::Oversampling<float>> oss[3];
+        juce::dsp::Oversampling<float>* os = nullptr;
+        int osIndex = 2;   // 4x, as TubeLift has always run
         std::vector<Ch> ch;
         std::vector<float> gBuf, cBuf;
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> driveSm { 1.0f }, compSm { 1.0f };

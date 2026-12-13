@@ -38,6 +38,8 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    int wantedOversampling() const;
+    void updateLatency();
     float getRaw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::dsp::DryWetMixer<float> mixer { 1024 };

@@ -36,6 +36,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout TubeLiftProcessor::createLay
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix", 1 }, "Mix",
                                                   NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
                                                   AudioParameterFloatAttributes().withLabel ("%")));
+
+    // Oversampling: one choice while you work, another when REAPER renders.
+    const StringArray os { "Off", "2x", "4x", "8x" };
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "osLive", 1 },   "Oversample Live",   os, 2));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "osRender", 1 }, "Oversample Render", os, 3));
     return l;
 }
 
@@ -52,18 +57,28 @@ void TubeLiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     const int nch = juce::jmax (1, getTotalNumOutputChannels());
 
     engine.prepare (sampleRate, maxBlock, nch);
+    engine.setOversampling (wantedOversampling());
     engine.setParams (getRaw ("drive"), getRaw ("lowcut"), getRaw ("tone"), getRaw ("highcut"), true);
-
-    const int lat = engine.latency();
-    setLatencySamples (lat);
 
     mixer.prepare ({ sampleRate, (juce::uint32) maxBlock, (juce::uint32) nch });
     mixer.setMixingRule (juce::dsp::DryWetMixingRule::linear);
-    mixer.setWetLatency ((float) lat);
+    updateLatency();
     mixer.setWetMixProportion (getRaw ("mix") / 100.0f);
 
     outSm.reset (sampleRate, 0.03);
     outSm.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (getRaw ("output")));
+}
+
+int TubeLiftProcessor::wantedOversampling() const
+{
+    return juce::roundToInt (getRaw (isNonRealtime() ? "osRender" : "osLive"));
+}
+
+void TubeLiftProcessor::updateLatency()
+{
+    setLatencySamples (engine.latency());
+    mixer.setWetLatency ((float) engine.latency());
+    mixer.reset();
 }
 
 void TubeLiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -76,6 +91,11 @@ void TubeLiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int total = buffer.getNumSamples();
     if (nch == 0 || total == 0) return;
 
+    if (const int want = wantedOversampling(); want != engine.getOversampling())
+    {
+        engine.setOversampling (want);
+        updateLatency();
+    }
     engine.setParams (getRaw ("drive"), getRaw ("lowcut"), getRaw ("tone"), getRaw ("highcut"));
     mixer.setWetMixProportion (getRaw ("mix") / 100.0f);
     outSm.setTargetValue (juce::Decibels::decibelsToGain (getRaw ("output")));

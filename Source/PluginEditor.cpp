@@ -2,19 +2,21 @@
 
 namespace
 {
-    // HatsOff light scheme
-    const juce::Colour cBg      { 0xFF141414 };
-    const juce::Colour cPanel   { 0xFFE4E4E1 };
-    const juce::Colour cInset   { 0xFFC9C9C5 };
-    const juce::Colour cInset2  { 0xFFBBBBB7 };
-    const juce::Colour cLabel   { 0xFF5C5C59 };
-    const juce::Colour cText    { 0xFF1C1C1A };
-    const juce::Colour cTrack   { 0xFFB4B4B0 };
-    const juce::Colour cOrange  { 0xFFEF5C25 };
-    const juce::Colour cBlue    { 0xFF3960B6 };
-    const juce::Colour cTeal    { 0xFF2D908B };
-    const juce::Colour cPurple  { 0xFF8A4AB8 };
-    const juce::Colour cGreen   { 0xFF23955F };
+    // StageDeck dark blue scheme (FabFilter Pro-R-like)
+    const juce::Colour cBgTop   { 0xff22303f };
+    const juce::Colour cBgBot   { 0xff111a23 };
+    const juce::Colour cPanel   { 0xff0e161f };
+    const juce::Colour cEdge    { 0xff2a3a4b };
+    const juce::Colour cInset   { 0xff131c26 };
+    const juce::Colour cInset2  { 0xff1a2633 };
+    const juce::Colour cLabel   { 0xff8394a6 };
+    const juce::Colour cText    { 0xffe9eef3 };
+    const juce::Colour cTrack   { 0xff3b4d60 };
+    const juce::Colour cOrange  { 0xfff2c14e };   // gold: drive / hot
+    const juce::Colour cBlue    { 0xff5ab4e8 };
+    const juce::Colour cTeal    { 0xff5ab4e8 };
+    const juce::Colour cPurple  { 0xff9aa8f5 };
+    const juce::Colour cGreen   { 0xff5ab4e8 };
 
     juce::Font mono (float size, bool bold = false)
     {
@@ -26,7 +28,6 @@ namespace
         return juce::Font (juce::FontOptions (name, size, bold ? juce::Font::bold : juce::Font::plain));
     }
 
-    const juce::String dotSep (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
     constexpr float vuMin = -20.0f, vuMax = 3.0f;
 }
 
@@ -37,6 +38,8 @@ TubeLiftEditor::TubeLiftEditor (TubeLiftProcessor& p)
     using R = juce::Rectangle<float>;
     pHeader  = R (10, 10, 620, 46);
     bSize    = R (300, 23, 96, 20);
+    bOsLive  = R (412, 23, 98, 20);
+    bOsRender= R (518, 23, 98, 20);
 
     pDrive   = R (10, 64, 300, 150);
     driveBox = R (24, 90, 272, 76);
@@ -123,6 +126,8 @@ void TubeLiftEditor::setNorm (const char* id, float n)
 TubeLiftEditor::Target TubeLiftEditor::findTarget (juce::Point<float> pt) const
 {
     if (bSize.contains (pt)) return { SizeBtn, -1 };
+    if (bOsLive.contains (pt)) return { OsLive, -1 };
+    if (bOsRender.contains (pt)) return { OsRender, -1 };
     if (driveBox.contains (pt)) return { DriveBox, -1 };
     for (int i = 0; i < (int) sliders.size(); ++i)
         if (trackRect (sliders[(size_t) i]).expanded (6, 0).contains (pt)) return { Slider, i };
@@ -147,6 +152,8 @@ void TubeLiftEditor::mouseDown (const juce::MouseEvent& e)
     dragFine = e.mods.isShiftDown();
 
     if (t.kind == SizeBtn) { openSizeMenu(); return; }
+    if (t.kind == OsLive)   { openOsMenu ("osLive",   bOsLive);   return; }
+    if (t.kind == OsRender) { openOsMenu ("osRender", bOsRender); return; }
     if (t.kind == DriveBox || t.kind == Slider)
     {
         active = t;
@@ -228,11 +235,38 @@ void TubeLiftEditor::openSizeMenu()
                      });
 }
 
+void TubeLiftEditor::openOsMenu (const char* id, juce::Rectangle<float> anchor)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::String (id) == "osLive" ? "Oversampling while playing" : "Oversampling when rendering");
+    const char* names[] = { "Off", "2x", "4x", "8x" };
+    const int cur = juce::roundToInt (value (id));
+    for (int i = 0; i < 4; ++i)
+        m.addItem (i + 1, names[i], true, cur == i);
+    juce::Component::SafePointer<TubeLiftEditor> safe (this);
+    const juce::String pid (id);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                                               .withTargetScreenArea (localAreaToGlobal ((anchor * uiScale()).toNearestInt())),
+                     [safe, pid] (int r)
+                     {
+                         if (safe == nullptr || r <= 0) return;
+                         if (auto* p = safe->proc.apvts.getParameter (pid))
+                         {
+                             p->beginChangeGesture();
+                             p->setValueNotifyingHost (p->convertTo0to1 ((float) (r - 1)));
+                             p->endChangeGesture();
+                         }
+                         safe->repaint();
+                     });
+}
+
 //==============================================================================
 void TubeLiftEditor::drawPanel (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, juce::Colour dot) const
 {
     g.setColour (cPanel);
     g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (cEdge);
+    g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
     g.setColour (cLabel);
     g.setFont (mono (12.0f));
     g.drawText (title, r.getX() + 14, r.getY() + 8, r.getWidth() - 40, 14, juce::Justification::centredLeft);
@@ -313,7 +347,8 @@ void TubeLiftEditor::drawMeter (juce::Graphics& g) const
 
 void TubeLiftEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (cBg);
+    g.setGradientFill (juce::ColourGradient (cBgTop, 0, 0, cBgBot, 0, (float) getHeight(), false));
+    g.fillAll();
     g.addTransform (juce::AffineTransform::scale (uiScale()));
     auto hov = [this] (Kind k, int idx = -1) { return hover.kind == k && hover.index == idx && active.kind == None; };
 
@@ -322,6 +357,8 @@ void TubeLiftEditor::paint (juce::Graphics& g)
     // ---------- header ----------
     g.setColour (cPanel);
     g.fillRoundedRectangle (pHeader, 7.0f);
+    g.setColour (cEdge);
+    g.drawRoundedRectangle (pHeader.reduced (0.5f), 7.0f, 1.0f);
     g.setFont (mono (25.0f, true));
     g.setColour (cText);
     g.drawText ("TUBE", pHeader.getX() + 16, pHeader.getY(), 90, pHeader.getHeight(), juce::Justification::centredLeft);
@@ -331,6 +368,8 @@ void TubeLiftEditor::paint (juce::Graphics& g)
     g.setColour (cLabel);
     g.drawText ("A-STYLE TUBE PREAMP", pHeader.getX() + 140, pHeader.getY() + 2, 150, pHeader.getHeight(), juce::Justification::centredLeft);
 
+    g.setColour (cEdge);
+    g.drawRoundedRectangle (bSize.reduced (0.5f), bSize.getHeight() / 2.0f, 1.0f);
     drawPill (g, bSize, "SIZE " + juce::String (juce::roundToInt (uiScale() * 100.0f)) + "%", hov (SizeBtn) ? cInset2 : cInset, cText);
     {
         juce::Path tri;
@@ -339,10 +378,30 @@ void TubeLiftEditor::paint (juce::Graphics& g)
         g.setColour (cText);
         g.fillPath (tri);
     }
+    // oversampling: live / render
     {
-        const juce::String st = "DRIVE " + juce::String (drive, 1) + dotSep + "MIX " + juce::String (juce::roundToInt (value ("mix"))) + "%";
-        const float pw = st.length() * 6.4f + 22.0f;
-        drawPill (g, { pHeader.getRight() - 14 - pw, pHeader.getY() + 13, pw, 20 }, st, cTeal, juce::Colours::white, 11.0f);
+        const char* names[] = { "OFF", "2x", "4x", "8x" };
+        auto pill = [&] (juce::Rectangle<float> r, const juce::String& label, const char* id, Kind k)
+        {
+            const bool h = hov (k);
+            g.setColour (h ? cInset2 : cInset);
+            g.fillRoundedRectangle (r, r.getHeight() / 2.0f);
+            g.setColour (h ? cBlue.withAlpha (0.7f) : cEdge);
+            g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() / 2.0f, 1.0f);
+            g.setFont (mono (10.0f));
+            g.setColour (cLabel);
+            g.drawText (label, r.withTrimmedLeft (10), juce::Justification::centredLeft);
+            g.setFont (mono (11.0f, true));
+            g.setColour (cBlue);
+            g.drawText (names[juce::jlimit (0, 3, juce::roundToInt (value (id)))], r.withTrimmedRight (20), juce::Justification::centredRight);
+            juce::Path tri;
+            const float tx = r.getRight() - 12, ty = r.getCentreY();
+            tri.addTriangle (tx - 3.5f, ty - 2, tx + 3.5f, ty - 2, tx, ty + 2.5f);
+            g.setColour (cText);
+            g.fillPath (tri);
+        };
+        pill (bOsLive,   "LIVE",   "osLive",   OsLive);
+        pill (bOsRender, "RENDER", "osRender", OsRender);
     }
 
     // ---------- drive ----------
@@ -361,7 +420,7 @@ void TubeLiftEditor::paint (juce::Graphics& g)
         const int lit = juce::roundToInt (drive * 2.0f);
         for (int k = 0; k < 20; ++k)
         {
-            g.setColour (k < lit ? (k >= 16 ? cOrange : cGreen) : cInset2.darker (0.06f));
+            g.setColour (k < lit ? (k >= 16 ? cOrange : cGreen) : cTrack.withAlpha (0.45f));
             g.fillRoundedRectangle (bars.getX() + k * bw + 1.0f, bars.getY(), bw - 2.0f, bars.getHeight(), 1.5f);
         }
         g.setColour (cLabel);

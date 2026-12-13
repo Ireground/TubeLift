@@ -9,15 +9,18 @@ It's just the tube preamp: warm 2nd-harmonic richness that makes sounds pop forw
   Low settings add mostly 2nd harmonic (warmth, depth). Higher settings add grit and round off harsh highs.
   Level is matched at about −12 dBFS, so turning DRIVE up changes the colour without a big volume jump.
   Loud peaks get squashed, the way a real tube stage does.
-- **ATTITUDE** meter: how hard you're hitting the first tube. Around 0 = saturation starts; in the orange = driving it.
+- **ATTITUDE** meter: how hard you're hitting the first tube. Around 0 = saturation starts; in the gold = driving it.
 - **LOW CUT** (OFF–1 kHz): removes lows *before* the tubes, so bass doesn't turn to mud when driven.
 - **TONE** (DARK ↔ BRIGHT): tilt EQ *before* the tubes. Dark = smoother, bright = edgier.
 - **HIGH CUT** (1 kHz–OFF): low-pass *after* the tubes, to tame fizz.
 - **OUTPUT** (−24 to +12 dB) and **MIX** (dry/wet, latency-compensated for parallel saturation).
 
+- **LIVE / RENDER** (oversampling Off / 2x / 4x / 8x): LIVE is used while you play, RENDER when REAPER renders.
+  Defaults: 4x live, 8x render. Off is lightest on CPU but aliases when driven hard; 4x and up are clean.
+
 Sliders: drag (Shift = fine), mouse wheel nudge, double-click to reset. SIZE menu scales the window.
 
-Under the hood: 4× oversampling (no aliasing), asymmetric triode curves, power-supply sag, interstage Miller roll-off
+Under the hood: anti-aliased (ADAA) asymmetric triode curves with selectable oversampling, power-supply sag, interstage Miller roll-off
 that softens the top end more as you add drive, and an output-transformer softening shelf.
 
 ## Build
