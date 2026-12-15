@@ -1,6 +1,22 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "IregroundTheme.h"
+
+// Skins + brightness / accent / tint, shared by all Ireground plugins
+class TubeThemePanel : public juce::Component
+{
+public:
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    std::function<void()> onClose;
+
+private:
+    void hit (juce::Point<float> p, bool drag);
+    int dragging = 0;   // 1 = brightness, 2 = tint strength
+};
 
 class TubeLiftEditor : public juce::AudioProcessorEditor,
                        private juce::Timer
@@ -22,7 +38,7 @@ public:
 private:
     void timerCallback() override;
 
-    enum Kind { None, DriveBox, Slider, SizeBtn, OsLive, OsRender };
+    enum Kind { None, DriveBox, Slider, SizeBtn, OsLive, OsRender, VoiceBtn, ThemeBtn };
     struct Target
     {
         Kind kind = None; int index = -1;
@@ -30,7 +46,7 @@ private:
     };
     struct SliderDef
     {
-        const char* id; const char* label; juce::Rectangle<float> row; float labelW, valueW; juce::Colour col; bool bipolar;
+        const char* id; const char* label; juce::Rectangle<float> row; float labelW, valueW; const juce::Colour* col; bool bipolar;
     };
 
     Target findTarget (juce::Point<float>) const;
@@ -55,7 +71,9 @@ private:
 
     TubeLiftProcessor& proc;
 
-    juce::Rectangle<float> pHeader, pDrive, pMeter, pFilters, pOut, driveBox, meterArea, levelBar, bSize, bOsLive, bOsRender;
+    juce::Rectangle<float> pHeader, pDrive, pMeter, pFilters, pOut, driveBox, meterArea, levelBar, bSize, bOsLive, bOsRender, bVoice, bTheme;
+    TubeThemePanel themePanel;
+    int themePoll = 0;
     std::vector<SliderDef> sliders;
 
     float needleDb = -30.0f, levelDisp = 0.0f;

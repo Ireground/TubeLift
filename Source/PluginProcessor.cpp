@@ -41,6 +41,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout TubeLiftProcessor::createLay
     const StringArray os { "Off", "2x", "4x", "8x" };
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "osLive", 1 },   "Oversample Live",   os, 2));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "osRender", 1 }, "Oversample Render", os, 3));
+
+    // Full = the 1.1 sound. Classic = exactly the 1.0 sound (projects saved with 1.0 open in Classic).
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "voice", 1 }, "Sound", StringArray { "Classic", "Full" }, 1));
     return l;
 }
 
@@ -56,6 +59,10 @@ void TubeLiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     maxBlock = juce::jmax (32, samplesPerBlock);
     const int nch = juce::jmax (1, getTotalNumOutputChannels());
 
+    engine.setVoice (getRaw ("voice") > 0.5f);
+    voiceNow = getRaw ("voice") > 0.5f;
+    voiceFade.reset (sampleRate, 0.008);
+    voiceFade.setCurrentAndTargetValue (1.0f);
     engine.prepare (sampleRate, maxBlock, nch);
     engine.setOversampling (wantedOversampling());
     engine.setParams (getRaw ("drive"), getRaw ("lowcut"), getRaw ("tone"), getRaw ("highcut"), true);
@@ -65,6 +72,7 @@ void TubeLiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     updateLatency();
     mixer.setWetMixProportion (getRaw ("mix") / 100.0f);
 
+    hasRun = false;
     outSm.reset (sampleRate, 0.03);
     outSm.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (getRaw ("output")));
 }
@@ -93,10 +101,24 @@ void TubeLiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     if (const int want = wantedOversampling(); want != engine.getOversampling())
     {
-        engine.setOversampling (want);
-        updateLatency();
+        engine.setOversampling (want);   // same latency whatever the setting
     }
-    engine.setParams (getRaw ("drive"), getRaw ("lowcut"), getRaw ("tone"), getRaw ("highcut"));
+    // switching CLASSIC / FULL: quick fade out, swap, fade in (no click)
+    const bool wantVoice = getRaw ("voice") > 0.5f;
+    if (wantVoice != voiceNow)
+    {
+        voiceFade.setTargetValue (0.0f);
+        if (voiceFade.getCurrentValue() <= 0.0f || ! hasRun)
+        {
+            voiceNow = wantVoice;
+            engine.setVoice (voiceNow);
+            voiceFade.setTargetValue (1.0f);
+            if (! hasRun) voiceFade.setCurrentAndTargetValue (1.0f);
+        }
+    }
+    else if (voiceFade.getTargetValue() < 1.0f) voiceFade.setTargetValue (1.0f);
+    engine.setParams (getRaw ("drive"), getRaw ("lowcut"), getRaw ("tone"), getRaw ("highcut"), ! hasRun);
+    hasRun = true;
     mixer.setWetMixProportion (getRaw ("mix") / 100.0f);
     outSm.setTargetValue (juce::Decibels::decibelsToGain (getRaw ("output")));
 
@@ -115,7 +137,7 @@ void TubeLiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     float pk = 0.0f;
     for (int i = 0; i < total; ++i)
     {
-        const float g = outSm.getNextValue();
+        const float g = outSm.getNextValue() * voiceFade.getNextValue();
         for (int c = 0; c < nch; ++c)
         {
             auto* d = buffer.getWritePointer (c);
@@ -142,6 +164,9 @@ void TubeLiftProcessor::setStateInformation (const void* data, int size)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto t = juce::ValueTree::fromXml (*xml);
+            // saved by 1.0, before the Sound switch existed: keep the song sounding the way it did
+            if (! t.getChildWithProperty ("id", "voice").isValid())
+                t.appendChild (juce::ValueTree ("PARAM", { { "id", "voice" }, { "value", 0.0f } }), nullptr);
             uiScale = (float) t.getProperty ("uiScale", 1.0f);
             apvts.replaceState (t);
         }

@@ -67,13 +67,28 @@ namespace tl
         }
     };
 
+    // One tube sound. Classic is TubeLift 1.0, untouched: both tubes lean the same way and the top
+    // softens with drive. Full works like the real circuit, where each tube turns the signal upside
+    // down: the second tube then rounds the side the first one left alone, so peaks come down on both
+    // sides and the sound gets louder and fuller at the same peak level. Its top end stays open.
+    // Its numbers were matched to harmonic measurements of the hardware-modelled "A" sound.
+    struct Voice
+    {
+        float bias1, bias2, stage2, k, flip;
+        double kd;
+        float driveDb0, driveDbPerStep;
+        bool darkTop;
+    };
+    inline constexpr Voice kClassic { 0.35f,   0.60f,   1.2f,    0.72f,  1.0f, 0.72,  -12.0f,  2.8f,    true  };
+    inline constexpr Voice kFull    { 1.1855f, 0.3508f, 2.3421f, 0.127f, -1.0f, 0.127, -0.914f, 3.0849f, false };
+
     // Triode transfer curve: positive swing (grid conduction) bends over firmly,
     // negative swing (towards cutoff) bends later and softer -> asymmetry -> 2nd/even harmonics.
-    inline float triode (float u) noexcept
+    inline float triode (float u, float k) noexcept
     {
-        return u >= 0.0f ? std::tanh (u) : std::tanh (0.72f * u) * (1.0f / 0.72f);
+        return u >= 0.0f ? std::tanh (u) : std::tanh (k * u) * (1.0f / k);
     }
-    inline float stage (float x, float bias) noexcept { return triode (x + bias) - triode (bias); }
+    inline float stage (float x, float bias, float k) noexcept { return triode (x + bias, k) - triode (bias, k); }
 
     // Antiderivative of triode(): log(cosh u) above zero, log(cosh(0.72u))/0.72^2 below.
     // Overflow-safe form: log(cosh v) = |v| + log1p(exp(-2|v|)) - ln2.
@@ -82,9 +97,8 @@ namespace tl
         const double a = std::abs (v);
         return a + std::log1p (std::exp (-2.0 * a)) - 0.69314718055994530942;
     }
-    inline double triodeAD (double u) noexcept
+    inline double triodeAD (double u, double k) noexcept
     {
-        constexpr double k = 0.72;
         return u >= 0.0 ? logCosh (u) : logCosh (k * u) / (k * k);
     }
 
@@ -94,29 +108,28 @@ namespace tl
     struct AdaaStage
     {
         double xPrev = 0.0, adPrev = 0.0;
-        void reset() noexcept { xPrev = 0.0; adPrev = 0.0; }
+        // start resting at the tube's operating point: starting from zero made a short thump
+        void reset (float bias, double k) noexcept { xPrev = bias; adPrev = triodeAD (bias, k); }
 
-        inline float process (float xin, float bias) noexcept
+        inline float process (float xin, float bias, float k, double kd) noexcept
         {
             const double u = (double) xin + bias;
-            const double ad = triodeAD (u);
+            const double ad = triodeAD (u, kd);
             const double dx = u - xPrev;
             double y;
             if (std::abs (dx) > 1.0e-5)
                 y = (ad - adPrev) / dx;
             else
-                y = triode ((float) (0.5 * (u + xPrev)));   // nearly flat: midpoint value
+                y = triode ((float) (0.5 * (u + xPrev)), k);   // nearly flat: midpoint value
             xPrev = u; adPrev = ad;
-            return (float) (y - triode (bias));
+            return (float) (y - triode (bias, k));
         }
     };
 
     class Engine
     {
     public:
-        static constexpr float kBias1  = 0.35f;   // first triode operating point
-        static constexpr float kBias2  = 0.60f;   // second triode
-        static constexpr float kStage2 = 1.2f;    // interstage gain
+        static constexpr int kMaxTopSections = 8;
 
         void prepare (double sampleRate, int maxBlock, int numChannels)
         {
@@ -127,10 +140,28 @@ namespace tl
                 oss[i] = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) nch, (size_t) (i + 1),
                             juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
                 oss[i]->initProcessing ((size_t) maxBlock);
+                osLat[i + 1] = juce::roundToInt (oss[i]->getLatencyInSamples());
+
+                // Full voice: steep low-pass before coming back down, so harmonics just above the
+                // audible range can't fold back (the oversampling filter alone lets a few through).
+                const double f = fs * (double) (2 << i);
+                const double pass = std::min (20500.0, fs * 0.43), edge = std::min (pass * 1.24, fs * 0.53);   // centre +- half the transition
+                numTop[i] = 0;
+                auto co = juce::dsp::FilterDesign<double>::designIIRLowpassHighOrderEllipticMethod (0.5 * (pass + edge), f, (edge - pass) / f, -0.1, -70.0);
+                for (auto* c : co)
+                {
+                    if (numTop[i] >= kMaxTopSections) break;
+                    auto& b = topProto[i][numTop[i]++];
+                    const auto& q = c->coefficients;
+                    if (c->getFilterOrder() >= 2) b.set (q[0], q[1], q[2], 1.0, q[3], q[4]);
+                    else                          b.set (q[0], q[1], 0.0,  1.0, q[2], 0.0);
+                }
             }
+            for (auto& g : { &gLow, &gTone, &gHigh, &gDrive, &gHcMix }) g->fresh = true;
             gBuf.assign ((size_t) maxBlock * 8 + 8, 1.0f);
             cBuf.assign ((size_t) maxBlock * 8 + 8, 1.0f);
             ch.assign ((size_t) nch, Ch {});
+            for (auto& c : ch) c.pad.assign ((size_t) juce::jmax (1, osLat[3]), 0.0f);
             applyOversampling();
         }
 
@@ -144,6 +175,14 @@ namespace tl
         }
         int getOversampling() const { return osIndex; }
 
+        void setVoice (bool full)
+        {
+            const Voice& v = full ? kFull : kClassic;
+            if (&v == voice) return;
+            voice = &v;
+            if (! ch.empty()) applyOversampling();
+        }
+
     private:
         void applyOversampling()
         {
@@ -154,7 +193,9 @@ namespace tl
             driveSm.reset (osFs, 0.05);
             compSm.reset (osFs, 0.05);
             lastDrive = -1.0f;
-            setParams (curDrive, curLowCut, curTone, curHighCut, true);
+            if (osIndex > 0)
+                for (auto& c : ch) for (int i = 0; i < numTop[osIndex - 1]; ++i) c.top[i] = topProto[osIndex - 1][i];
+            setParams (tDrive, tLowCut, tTone, tHighCut, true);
             reset();
         }
 
@@ -166,22 +207,25 @@ namespace tl
                 for (auto* b : { &c.lowcut, &c.tiltLo, &c.tiltHi, &c.weight, &c.inter, &c.dc, &c.soften, &c.highcut })
                     b->reset();
                 c.env = 0.0f;
-                c.t1.reset(); c.t2.reset();
+                c.t1.reset (voice->bias1, voice->kd); c.t2.reset (voice->bias2, voice->kd);
+                for (auto& b : c.top) b.reset();
+                std::fill (c.pad.begin(), c.pad.end(), 0.0f); c.padPos = 0;
             }
             for (auto& o : oss) if (o) o->reset();
         }
 
-        int latency() const { return os ? juce::roundToInt (os->getLatencyInSamples()) : 0; }
-        float latencyExact() const { return os ? os->getLatencyInSamples() : 0.0f; }
+        // Always the delay of the 8x setting, whatever is selected, so live playback and renders
+        // line up exactly and changing the quality never shifts the track.
+        int latency() const { return osLat[3]; }
 
-        static float driveToGain (float drive) // 0..10 -> -12..+16 dB into the first triode
+        float driveToGain (float drive) const
         {
-            return juce::Decibels::decibelsToGain (-12.0f + drive * 2.8f);
+            return juce::Decibels::decibelsToGain (voice->driveDb0 + drive * voice->driveDbPerStep);
         }
 
         // Static level match: a -12 dBFS signal leaves at roughly the level it came in, whatever
         // the drive, so DRIVE changes the colour instead of just blasting the volume.
-        static float compensationFor (float g)
+        float compensationFor (float g) const
         {
             constexpr int N = 96;
             constexpr float a = 0.25f;   // -12 dBFS reference
@@ -190,7 +234,7 @@ namespace tl
             for (int i = 0; i < N; ++i)
             {
                 const float s = a * std::sin (juce::MathConstants<float>::twoPi * (float) i / (float) N);
-                out[i] = stage (stage (s * g, kBias1) * kStage2, kBias2);
+                out[i] = stage (voice->flip * stage (s * g, voice->bias1, voice->k) * voice->stage2, voice->bias2, voice->k);
                 mean += out[i];
                 si += (double) s * s;
             }
@@ -199,11 +243,10 @@ namespace tl
             return so > 1.0e-12 ? (float) std::sqrt (si / so) : 1.0f;
         }
 
+        // Targets. Everything glides there inside process(), so no control clicks when it is moved.
         void setParams (float drive, float lowCut, float tone, float highCut, bool force = false)
         {
-            const bool filtersChanged = force || lowCut != curLowCut || tone != curTone || highCut != curHighCut || drive != curDrive;
-            curLowCut = lowCut; curTone = tone; curHighCut = highCut;
-
+            tDrive = drive; tLowCut = lowCut; tTone = tone; tHighCut = highCut;
             if (force || std::abs (drive - lastDrive) > 1.0e-4f)
             {
                 lastDrive = drive;
@@ -211,27 +254,69 @@ namespace tl
                 if (force) { driveSm.setCurrentAndTargetValue (g); compSm.setCurrentAndTargetValue (compensationFor (g)); }
                 else       { driveSm.setTargetValue (g);           compSm.setTargetValue (compensationFor (g)); }
             }
-            curDrive = drive;
-            if (! filtersChanged) return;
+            if (force || gLow.fresh)
+            {
+                gLow.snap (lowCut); gTone.snap (tone); gHigh.snap (highCut); gDrive.snap (drive); gHcMix.snap (hcTarget());
+                updateFilters();
+            }
+        }
 
-            const float d = drive / 10.0f;
+    private:
+        float hcTarget() const { return tHighCut >= 19900.0f ? 0.0f : 1.0f; }
+
+        bool glidesSettled() const
+        {
+            return gLow.settled (tLowCut) && gTone.settled (tTone) && gHigh.settled (tHighCut) && gDrive.settled (tDrive) && gHcMix.settled (hcTarget());
+        }
+
+        void stepGlides (int n)
+        {
+            const double a = 1.0 - std::exp (-(double) n / (0.015 * fs));
+            gLow.next (tLowCut, a); gTone.next (tTone, a); gHigh.next (tHighCut, a); gDrive.next (tDrive, a); gHcMix.next (hcTarget(), a);
+            updateFilters();
+        }
+
+        void updateFilters()
+        {
+            const float lowCut = gLow.v, tone = gTone.v, highCut = gHigh.v, d = gDrive.v / 10.0f;
             for (auto& c : ch)
             {
                 c.lowcut.highpass (fs, lowCut, 0.707);
                 c.tiltLo.lowShelf (fs, 900.0, -tone * 6.0);
                 c.tiltHi.highShelf (fs, 900.0, tone * 6.0);
                 c.weight.peak (fs, 170.0, 0.75, 1.6);                     // input transformer: a little low-mid body
-                c.inter.lowpass (osFs, 21000.0 * std::pow (0.42, d), 0.6); // Miller roll-off: more drive, softer top
                 c.dc.highpass (osFs, 9.0, 0.707);                          // coupling cap
-                c.soften.highShelf (fs, 7500.0, -0.6 - 2.2 * d);           // output transformer
-                if (highCut >= 19900.0f) c.highcut.bypass();
-                else                     c.highcut.lowpass (fs, highCut, 0.707);
+                if (voice->darkTop)
+                {
+                    c.inter.lowpass (osFs, 21000.0 * std::pow (0.42, d), 0.6); // Miller roll-off: more drive, softer top
+                    c.soften.highShelf (fs, 7500.0, -0.6 - 2.2 * d);           // output transformer
+                }
+                else { c.inter.bypass(); c.soften.bypass(); }
+                c.highcut.lowpass (fs, highCut, 0.707);
             }
         }
 
+    public:
         // In-place on 'block' (block size must be <= maxBlock given to prepare)
         void process (juce::dsp::AudioBlock<float> block)
         {
+            const int total = (int) block.getNumSamples();
+            for (int pos = 0; pos < total;)
+            {
+                int n = total - pos;
+                if (! glidesSettled()) { n = std::min (n, 8); stepGlides (n); }   // a control is moving: small steps
+                processChunk (block.getSubBlock ((size_t) pos, (size_t) n));
+                pos += n;
+            }
+        }
+
+    private:
+        void processChunk (juce::dsp::AudioBlock<float> block)
+        {
+            const Voice vc = *voice;
+            const int topN = (vc.darkTop || osIndex == 0) ? 0 : numTop[osIndex - 1];
+            const float hcMix = gHcMix.v;
+            const int pad = osLat[3] - osLat[osIndex];
             const int nc = juce::jmin ((int) block.getNumChannels(), nch);
             const int n = (int) block.getNumSamples();
             if (n == 0 || ch.empty()) return;
@@ -266,12 +351,14 @@ namespace tl
                     pk = std::max (pk, ax);
                     s.env += (ax > s.env ? envAtk : envRel) * (ax - s.env);
                     // supply sag: loud passages push the first triode's bias -> blooming, fatter even harmonics
-                    const float bias = kBias1 + 0.10f * std::min (s.env, 2.5f);
-                    float y = s.t1.process (x, bias);
+                    const float bias = vc.bias1 + 0.10f * std::min (s.env, 2.5f);
+                    float y = s.t1.process (x, bias, vc.k, vc.kd);
                     y = s.inter.process (y);
-                    y = s.t2.process (y * kStage2, kBias2);
+                    y = s.t2.process (vc.flip * y * vc.stage2, vc.bias2, vc.k, vc.kd) * vc.flip;
                     y = s.dc.process (y);
-                    d[i] = y * cBuf[(size_t) i];
+                    y *= cBuf[(size_t) i];
+                    for (int t = 0; t < topN; ++t) y = s.top[t].process (y);
+                    d[i] = y;
                 }
             }
             if (os != nullptr) os->processSamplesDown (sub);
@@ -281,7 +368,17 @@ namespace tl
                 auto& s = ch[(size_t) c];
                 auto* d = block.getChannelPointer ((size_t) c);
                 for (int i = 0; i < n; ++i)
-                    d[i] = s.highcut.process (s.soften.process (d[i]));
+                {
+                    const float x = s.soften.process (d[i]);
+                    const float h = s.highcut.process (x);      // kept running, blended in only when HIGH CUT is on
+                    float y = hcMix <= 0.0f ? x : hcMix >= 1.0f ? h : x + hcMix * (h - x);
+                    if (pad > 0)
+                    {
+                        std::swap (y, s.pad[(size_t) s.padPos]);
+                        if (++s.padPos >= pad) s.padPos = 0;
+                    }
+                    d[i] = y;
+                }
             }
 
             // ATTITUDE: how hard the signal hits the first tube
@@ -289,14 +386,32 @@ namespace tl
             while (pk > prev && ! attitudePeak.compare_exchange_weak (prev, pk)) {}
         }
 
+    public:
         std::atomic<float> attitudePeak { 0.0f };
 
     private:
+        // soft two-pole glide that lands exactly on its target
+        struct Glide
+        {
+            float v = 0, mid = 0; bool fresh = true;
+            void snap (float t) { v = mid = t; fresh = false; }
+            bool settled (float t) const { return v == t && mid == t; }
+            void next (float t, double a)
+            {
+                if (settled (t)) return;
+                mid += (float) a * (t - mid); v += (float) a * (mid - v);
+                const float eps = 1.0e-4f * std::max (1.0f, std::abs (t));
+                if (std::abs (t - v) < eps && std::abs (t - mid) < eps) snap (t);
+            }
+        };
         struct Ch
         {
             Biquad lowcut, tiltLo, tiltHi, weight, inter, dc, soften, highcut;
             float env = 0.0f;
             AdaaStage t1, t2;
+            Biquad top[kMaxTopSections];
+            std::vector<float> pad;
+            int padPos = 0;
         };
 
         double fs = 44100.0, osFs = 176400.0;
@@ -308,6 +423,11 @@ namespace tl
         std::vector<float> gBuf, cBuf;
         juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> driveSm { 1.0f }, compSm { 1.0f };
         float envAtk = 0.01f, envRel = 0.0001f;
-        float curDrive = 3.0f, curLowCut = 20.0f, curTone = 0.0f, curHighCut = 20000.0f, lastDrive = -1.0f;
+        float tDrive = 3.0f, tLowCut = 20.0f, tTone = 0.0f, tHighCut = 20000.0f, lastDrive = -1.0f;
+        Glide gLow, gTone, gHigh, gDrive, gHcMix;
+        const Voice* voice = &kFull;
+        int osLat[4] { 0, 0, 0, 0 };
+        Biquad topProto[3][kMaxTopSections];
+        int numTop[3] { 0, 0, 0 };
     };
 }

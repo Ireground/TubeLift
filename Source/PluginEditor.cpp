@@ -2,21 +2,18 @@
 
 namespace
 {
-    // StageDeck dark blue scheme (FabFilter Pro-R-like)
-    const juce::Colour cBgTop   { 0xff22303f };
-    const juce::Colour cBgBot   { 0xff111a23 };
-    const juce::Colour cPanel   { 0xff0e161f };
-    const juce::Colour cEdge    { 0xff2a3a4b };
-    const juce::Colour cInset   { 0xff131c26 };
-    const juce::Colour cInset2  { 0xff1a2633 };
-    const juce::Colour cLabel   { 0xff8394a6 };
-    const juce::Colour cText    { 0xffe9eef3 };
-    const juce::Colour cTrack   { 0xff3b4d60 };
-    const juce::Colour cOrange  { 0xfff2c14e };   // gold: drive / hot
-    const juce::Colour cBlue    { 0xff5ab4e8 };
-    const juce::Colour cTeal    { 0xff5ab4e8 };
-    const juce::Colour cPurple  { 0xff9aa8f5 };
-    const juce::Colour cGreen   { 0xff5ab4e8 };
+    ith::Palette& T = ith::palette();
+    const juce::Colour &cBgTop = T.bgTop, &cBgBot = T.bg, &cPanel = T.panel, &cEdge = T.line, &cInset = T.inset, &cInset2 = T.inset2,
+                       &cLabel = T.label, &cText = T.text, &cTrack = T.track, &cBlue = T.accent;
+    // colours that must stay apart in every skin (Cobalt's accent is amber)
+    juce::Colour cOrange, cGreen, cPurple, cTeal;
+    void syncColours()
+    {
+        cOrange = T.style == 1 ? T.accent : T.highlight;         // drive / hot
+        cGreen  = T.style == 1 ? T.green  : T.accent;            // level bars
+        cPurple = T.purple;
+        cTeal   = T.style == 1 ? T.teal   : T.accent;
+    }
 
     juce::Font mono (float size, bool bold = false)
     {
@@ -35,11 +32,14 @@ namespace
 TubeLiftEditor::TubeLiftEditor (TubeLiftProcessor& p)
     : AudioProcessorEditor (p), proc (p)
 {
+    ith::ensureLoaded(); ith::poll(); syncColours();
     using R = juce::Rectangle<float>;
     pHeader  = R (10, 10, 620, 46);
-    bSize    = R (300, 23, 96, 20);
-    bOsLive  = R (412, 23, 98, 20);
-    bOsRender= R (518, 23, 98, 20);
+    bVoice   = R (148, 23, 124, 20);
+    bSize    = R (280, 23, 66, 20);
+    bOsLive  = R (354, 23, 84, 20);
+    bOsRender= R (446, 23, 98, 20);
+    bTheme   = R (552, 23, 68, 20);
 
     pDrive   = R (10, 64, 300, 150);
     driveBox = R (24, 90, 272, 76);
@@ -52,12 +52,12 @@ TubeLiftEditor::TubeLiftEditor (TubeLiftProcessor& p)
     levelBar = R (432, 330, 184, 8);
 
     sliders = {
-        { "drive",   "DRIVE",    R (24, 176, 272, 26),  60, 52, cOrange, false },
-        { "lowcut",  "LOW CUT",  R (24, 248, 372, 26),  92, 84, cTeal,   false },
-        { "tone",    "TONE",     R (24, 276, 372, 26),  92, 84, cTeal,   true  },
-        { "highcut", "HIGH CUT", R (24, 304, 372, 26),  92, 84, cTeal,   false },
-        { "output",  "OUTPUT",   R (432, 248, 184, 26), 62, 70, cPurple, false },
-        { "mix",     "MIX",      R (432, 276, 184, 26), 62, 70, cPurple, false },
+        { "drive",   "DRIVE",    R (24, 176, 272, 26),  60, 52, &cOrange, false },
+        { "lowcut",  "LOW CUT",  R (24, 248, 372, 26),  92, 84, &cTeal,   false },
+        { "tone",    "TONE",     R (24, 276, 372, 26),  92, 84, &cTeal,   true  },
+        { "highcut", "HIGH CUT", R (24, 304, 372, 26),  92, 84, &cTeal,   false },
+        { "output",  "OUTPUT",   R (432, 248, 184, 26), 62, 70, &cPurple, false },
+        { "mix",     "MIX",      R (432, 276, 184, 26), 62, 70, &cPurple, false },
     };
 
     // Read the saved size BEFORE setting resize limits: setResizeLimits() triggers resized()
@@ -68,13 +68,24 @@ TubeLiftEditor::TubeLiftEditor (TubeLiftProcessor& p)
     if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) W / (double) H);
     setSize (juce::roundToInt (W * s), juce::roundToInt (H * s));
     sizeReady = true;
+    addChildComponent (themePanel);
+    themePanel.setBounds (286, 14, 344, 332);
+    themePanel.onClose = [this] { themePanel.setVisible (false); repaint(); };
+    resized();
     startTimerHz (30);
 }
 
-void TubeLiftEditor::resized() { if (sizeReady) proc.uiScale = uiScale(); }
+void TubeLiftEditor::resized() 
+{
+    if (sizeReady) proc.uiScale = uiScale();
+    themePanel.setTransform (juce::AffineTransform::scale (uiScale()));
+}
 
 void TubeLiftEditor::timerCallback()
 {
+    if (++themePoll >= 30) { themePoll = 0; if (! themePanel.isVisible()) ith::poll(); }
+    syncColours();
+
     // VU-ish ballistics for the ATTITUDE needle
     const float pk = proc.engine.attitudePeak.exchange (0.0f);
     const float db = pk > 1.0e-5f ? juce::Decibels::gainToDecibels (pk) : -60.0f;
@@ -125,6 +136,8 @@ void TubeLiftEditor::setNorm (const char* id, float n)
 
 TubeLiftEditor::Target TubeLiftEditor::findTarget (juce::Point<float> pt) const
 {
+    if (bVoice.contains (pt)) return { VoiceBtn, -1 };
+    if (bTheme.contains (pt)) return { ThemeBtn, -1 };
     if (bSize.contains (pt)) return { SizeBtn, -1 };
     if (bOsLive.contains (pt)) return { OsLive, -1 };
     if (bOsRender.contains (pt)) return { OsRender, -1 };
@@ -151,6 +164,18 @@ void TubeLiftEditor::mouseDown (const juce::MouseEvent& e)
     dragStartY = pos (e).y;
     dragFine = e.mods.isShiftDown();
 
+    if (themePanel.isVisible()) { themePanel.setVisible (false); repaint(); if (t.kind == ThemeBtn) return; }
+    if (t.kind == ThemeBtn) { themePanel.setVisible (true); themePanel.toFront (false); return; }
+    if (t.kind == VoiceBtn)
+    {
+        // one click flips it, so the two sounds are easy to compare
+        auto* p = param ("voice");
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->getValue() > 0.5f ? 0.0f : 1.0f);
+        p->endChangeGesture();
+        repaint();
+        return;
+    }
     if (t.kind == SizeBtn) { openSizeMenu(); return; }
     if (t.kind == OsLive)   { openOsMenu ("osLive",   bOsLive);   return; }
     if (t.kind == OsRender) { openOsMenu ("osRender", bOsRender); return; }
@@ -364,13 +389,30 @@ void TubeLiftEditor::paint (juce::Graphics& g)
     g.drawText ("TUBE", pHeader.getX() + 16, pHeader.getY(), 90, pHeader.getHeight(), juce::Justification::centredLeft);
     g.setColour (cOrange);
     g.drawText ("LIFT", pHeader.getX() + 16 + 56, pHeader.getY(), 90, pHeader.getHeight(), juce::Justification::centredLeft);
-    g.setFont (mono (11.0f));
-    g.setColour (cLabel);
-    g.drawText ("A-STYLE TUBE PREAMP", pHeader.getX() + 140, pHeader.getY() + 2, 150, pHeader.getHeight(), juce::Justification::centredLeft);
+    // sound: CLASSIC | FULL
+    {
+        g.setColour (cInset);
+        g.fillRoundedRectangle (bVoice, 10.0f);
+        const bool full = value ("voice") > 0.5f;
+        auto left = bVoice.withWidth (70), right = bVoice.withTrimmedLeft (70);
+        const auto on = full ? right : left;
+        g.setColour (cOrange);
+        g.fillRoundedRectangle (on, 10.0f);
+        g.setColour (hov (VoiceBtn) ? cOrange : cEdge);
+        g.drawRoundedRectangle (bVoice.reduced (0.5f), 10.0f, 1.0f);
+        g.setFont (mono (11.0f, true));
+        g.setColour (full ? cLabel : ith::onColour (cOrange));
+        g.drawText ("CLASSIC", left, juce::Justification::centred);
+        g.setColour (full ? ith::onColour (cOrange) : cLabel);
+        g.drawText ("FULL", right, juce::Justification::centred);
+    }
+    drawPill (g, bTheme, "THEME", hov (ThemeBtn) ? cInset2 : cInset, cText);
+    g.setColour (cEdge);
+    g.drawRoundedRectangle (bTheme.reduced (0.5f), 10.0f, 1.0f);
 
     g.setColour (cEdge);
     g.drawRoundedRectangle (bSize.reduced (0.5f), bSize.getHeight() / 2.0f, 1.0f);
-    drawPill (g, bSize, "SIZE " + juce::String (juce::roundToInt (uiScale() * 100.0f)) + "%", hov (SizeBtn) ? cInset2 : cInset, cText);
+    drawPill (g, bSize.withTrimmedRight (0), juce::String (juce::roundToInt (uiScale() * 100.0f)) + "%  ", hov (SizeBtn) ? cInset2 : cInset, cText);
     {
         juce::Path tri;
         const float tx = bSize.getRight() - 12, ty = bSize.getCentreY();
@@ -455,7 +497,7 @@ void TubeLiftEditor::paint (juce::Graphics& g)
         const float y = tr.getCentreY();
         g.setColour (cTrack);
         g.fillRect (tr.getX(), y - 1, tr.getWidth(), 2.0f);
-        g.setColour (s.col);
+        g.setColour (*s.col);
         if (s.bipolar)
         {
             const float cx = tr.getX() + 0.5f * tr.getWidth(), hx = tr.getX() + n * tr.getWidth();
@@ -463,8 +505,10 @@ void TubeLiftEditor::paint (juce::Graphics& g)
         }
         else
             g.fillRect (tr.getX(), y - 1, n * tr.getWidth(), 2.0f);
-        g.setColour (hot ? cText : s.col);
-        g.fillRect (tr.getX() + n * tr.getWidth() - 1.5f, y - 6, 3.0f, 12.0f);
+        g.setColour (hot ? cText : *s.col);
+        g.fillEllipse (tr.getX() + n * tr.getWidth() - 6.0f, y - 6.0f, 12.0f, 12.0f);   // round handle, easy to grab
+        g.setColour (cPanel);
+        g.fillEllipse (tr.getX() + n * tr.getWidth() - 2.0f, y - 2.0f, 4.0f, 4.0f);
     }
 
     g.setColour (cInset);
@@ -475,3 +519,162 @@ void TubeLiftEditor::paint (juce::Graphics& g)
     g.setColour (cLabel);
     g.drawText ("LEVEL", levelBar.getX(), levelBar.getY() - 16, 80, 12, juce::Justification::centredLeft);
 }
+
+
+//==============================================================================
+// Theme panel
+namespace
+{
+    constexpr float tpW = 344, tpH = 332;
+    juce::Rectangle<float> skinPill (int i) { const float pw = (tpW - 32 - 12) / 3.0f; return { 16 + i * (pw + 6), 36, pw, 26 }; }
+    constexpr float brY = 100, tsY = 254, slX = 22, slW = tpW - 44;
+    juce::Point<float> accentDot (int i) { return { 28.0f + i * 34.0f, 148.0f }; }
+    juce::Point<float> tintDot (int i)   { return { 26.0f + i * 32.0f, 202.0f }; }
+    const juce::Rectangle<float> resetR (16, tpH - 42, 100, 26), doneR (tpW - 116, tpH - 42, 100, 26);
+
+    void pillDraw (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, bool on)
+    {
+        g.setColour (on ? T.accent : T.inset2);
+        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setColour (on ? ith::onColour (T.accent) : T.text);
+        g.setFont (mono (11.5f, true));
+        g.drawText (t, r, juce::Justification::centred);
+    }
+
+    void sliderDraw (juce::Graphics& g, float y, float v)
+    {
+        g.setColour (T.track);
+        g.fillRoundedRectangle (slX, y - 2, slW, 4, 2);
+        g.setColour (T.accent);
+        g.fillRoundedRectangle (slX, y - 2, std::max (4.0f, v * slW), 4, 2);
+        const float hx = slX + v * slW;
+        g.fillEllipse (hx - 7, y - 7, 14, 14);
+        g.setColour (T.text);
+        g.drawEllipse (hx - 6.25f, y - 6.25f, 12.5f, 12.5f, 1.5f);
+    }
+}
+
+void TubeThemePanel::paint (juce::Graphics& g)
+{
+    auto& st = ith::state();
+    auto& a = st.cur();
+    auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colours::black.withAlpha (0.4f));
+    g.fillRoundedRectangle (r.reduced (2).translated (2, 4), 10);
+    g.setColour (T.panel);
+    g.fillRoundedRectangle (r.reduced (2), 10);
+    g.setColour (T.line);
+    g.drawRoundedRectangle (r.reduced (2.5f), 10, 1.0f);
+    g.setFont (mono (14.0f, true)); g.setColour (T.title);
+    g.drawText ("THEME", juce::Rectangle<float> (16, 10, 200, 18), juce::Justification::centredLeft);
+
+    auto label = [&] (float y, const juce::String& l, const juce::String& rt)
+    {
+        g.setFont (mono (11.0f, true)); g.setColour (T.label);
+        g.drawText (l, juce::Rectangle<float> (16, y, tpW - 32, 14), juce::Justification::centredLeft);
+        g.setFont (mono (11.0f));
+        g.drawText (rt, juce::Rectangle<float> (16, y, tpW - 32, 14), juce::Justification::centredRight);
+    };
+
+    for (int i = 0; i < ith::numSkins; ++i) pillDraw (g, skinPill (i), juce::String (ith::skins[i].name).toUpperCase(), st.skin == i);
+
+    label (74, "BRIGHTNESS", "light <-> dark");
+    sliderDraw (g, brY, a.bright);
+
+    label (118, "ACCENT COLOUR", "last dot = any colour");
+    for (int i = 0; i <= ith::numAccents; ++i)
+    {
+        const auto c = accentDot (i); const float rr = 11;
+        const bool custom = i == ith::numAccents;
+        bool sel = custom;
+        if (custom) { for (int k = 0; k < ith::numAccents; ++k) if (a.accent == juce::Colour (ith::accents[k])) sel = false; }
+        else sel = a.accent == juce::Colour (ith::accents[i]);
+        if (custom)
+        {
+            juce::ColourGradient rainbow (juce::Colours::red, c.x - rr, c.y, juce::Colours::blue, c.x + rr, c.y, false);
+            rainbow.addColour (0.33, juce::Colours::yellow); rainbow.addColour (0.66, juce::Colours::lime);
+            g.setGradientFill (rainbow);
+            g.fillEllipse (c.x - rr, c.y - rr, 2 * rr, 2 * rr);
+            g.setColour (a.accent);
+            g.fillEllipse (c.x - rr * 0.55f, c.y - rr * 0.55f, rr * 1.1f, rr * 1.1f);
+        }
+        else
+        {
+            g.setColour (juce::Colour (ith::accents[i]));
+            g.fillEllipse (c.x - rr, c.y - rr, 2 * rr, 2 * rr);
+        }
+        if (sel) { g.setColour (T.text); g.drawEllipse (c.x - rr - 3, c.y - rr - 3, 2 * rr + 6, 2 * rr + 6, 2.0f); }
+    }
+
+    label (172, "BACKGROUND TINT", "");
+    for (int i = 0; i < ith::numTints; ++i)
+    {
+        const auto c = tintDot (i); const float rr = 11;
+        const auto& t = ith::tints[i];
+        g.setColour (ith::hsl (t.hue, std::min (100.0f, t.sat * 1.8f), t.sat > 60 ? 48.0f : 62.0f));
+        g.fillEllipse (c.x - rr, c.y - rr, 2 * rr, 2 * rr);
+        if (a.tint == i) { g.setColour (T.text); g.drawEllipse (c.x - rr - 3, c.y - rr - 3, 2 * rr + 6, 2 * rr + 6, 2.0f); }
+    }
+
+    label (228, "TINT STRENGTH", juce::String (juce::roundToInt (a.tintStrength * 100)) + "%");
+    sliderDraw (g, tsY, a.tintStrength);
+
+    pillDraw (g, resetR, "RESET", false);
+    pillDraw (g, doneR, "DONE", true);
+}
+
+void TubeThemePanel::hit (juce::Point<float> p, bool drag)
+{
+    auto& st = ith::state();
+    auto& a = st.cur();
+    auto changed = [&] { ith::rebuild(); syncColours(); ith::save(); if (auto* top = getTopLevelComponent()) top->repaint(); };
+
+    if (drag)
+    {
+        const float v = juce::jlimit (0.0f, 1.0f, (p.x - slX) / slW);
+        if (dragging == 1) a.bright = v;
+        if (dragging == 2) a.tintStrength = v;
+        ith::rebuild(); syncColours();
+        if (auto* top = getTopLevelComponent()) top->repaint();
+        return;
+    }
+
+    for (int i = 0; i < ith::numSkins; ++i) if (skinPill (i).contains (p)) { st.skin = i; changed(); return; }
+    if (std::abs (p.y - brY) < 10 && p.x > slX - 8 && p.x < slX + slW + 8) { dragging = 1; hit (p, true); return; }
+    if (std::abs (p.y - tsY) < 10 && p.x > slX - 8 && p.x < slX + slW + 8) { dragging = 2; hit (p, true); return; }
+    for (int i = 0; i <= ith::numAccents; ++i)
+    {
+        if (accentDot (i).getDistanceFrom (p) > 12) continue;
+        if (i < ith::numAccents) { a.accent = juce::Colour (ith::accents[i]); changed(); return; }
+
+        struct Picker : public juce::ColourSelector, private juce::ChangeListener
+        {
+            std::function<void (juce::Colour)> onPick;
+            Picker() : juce::ColourSelector (juce::ColourSelector::showColourspace | juce::ColourSelector::showSliders)
+            { setSize (300, 280); addChangeListener (this); }
+            void changeListenerCallback (juce::ChangeBroadcaster*) override { if (onPick) onPick (getCurrentColour()); }
+        };
+        auto pk = std::make_unique<Picker>();
+        pk->setCurrentColour (a.accent, juce::dontSendNotification);
+        pk->setColour (juce::ColourSelector::backgroundColourId, T.panel);
+        juce::Component::SafePointer<TubeThemePanel> safe (this);
+        pk->onPick = [safe] (juce::Colour c)
+        {
+            if (safe == nullptr) return;
+            ith::state().cur().accent = c.withAlpha (1.0f);
+            ith::rebuild(); syncColours(); ith::save();
+            if (auto* top = safe->getTopLevelComponent()) top->repaint();
+        };
+        const auto dot = accentDot (i);
+        juce::CallOutBox::launchAsynchronously (std::move (pk), localAreaToGlobal (juce::Rectangle<float> (dot.x - 11, dot.y - 11, 22, 22)).toNearestInt(), nullptr);
+        return;
+    }
+    for (int i = 0; i < ith::numTints; ++i) if (tintDot (i).getDistanceFrom (p) <= 12) { a.tint = i; changed(); return; }
+    if (resetR.contains (p)) { a = ith::State::defaults (st.skin); changed(); return; }
+    if (doneR.contains (p)) { if (onClose) onClose(); return; }
+}
+
+void TubeThemePanel::mouseDown (const juce::MouseEvent& e) { dragging = 0; hit (e.position, false); }
+void TubeThemePanel::mouseDrag (const juce::MouseEvent& e) { if (dragging != 0) hit (e.position, true); }
+void TubeThemePanel::mouseUp (const juce::MouseEvent&) { if (dragging != 0) { dragging = 0; ith::save(); } }
+

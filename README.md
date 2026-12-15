@@ -15,13 +15,19 @@ It's just the tube preamp: warm 2nd-harmonic richness that makes sounds pop forw
 - **HIGH CUT** (1 kHz–OFF): low-pass *after* the tubes, to tame fizz.
 - **OUTPUT** (−24 to +12 dB) and **MIX** (dry/wet, latency-compensated for parallel saturation).
 
+- **CLASSIC / FULL** (the sound): FULL is the 1.1 sound: the second tube works against the first, like in a real preamp,
+  so it gets louder and fuller at the same peak level and the top end stays open. CLASSIC is exactly the 1.0 sound.
+  New instances start in FULL; projects saved with 1.0 open in CLASSIC, so old songs don't change.
+- **THEME**: Midnight / Silver / Cobalt skins, brightness, accent and tint, shared with the other Ireground plugins.
+
 - **LIVE / RENDER** (oversampling Off / 2x / 4x / 8x): LIVE is used while you play, RENDER when REAPER renders.
   Defaults: 4x live, 8x render. Off is lightest on CPU but aliases when driven hard; 4x and up are clean.
 
 Sliders: drag (Shift = fine), mouse wheel nudge, double-click to reset. SIZE menu scales the window.
 
 Under the hood: anti-aliased (ADAA) asymmetric triode curves with selectable oversampling, power-supply sag, interstage Miller roll-off
-that softens the top end more as you add drive, and an output-transformer softening shelf.
+that softens the top end more as you add drive, and an output-transformer softening shelf (the last two in CLASSIC only).
+Latency is the same at every oversampling setting, so renders line up with what you heard.
 
 ## Build
 GitHub Actions builds the Windows VST3 on every push (Actions tab → latest run → `TubeLift-VST3-Windows`).

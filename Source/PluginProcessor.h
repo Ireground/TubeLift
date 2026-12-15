@@ -45,6 +45,8 @@ private:
     juce::dsp::DryWetMixer<float> mixer { 1024 };
     juce::SmoothedValue<float> outSm;
     int maxBlock = 512;
+    juce::SmoothedValue<float> voiceFade { 1.0f };
+    bool voiceNow = true, hasRun = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TubeLiftProcessor)
 };
